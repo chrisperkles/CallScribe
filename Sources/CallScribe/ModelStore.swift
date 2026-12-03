@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 
 /// Whisper models are too big to ship inside the app (and would be re-downloaded
@@ -10,10 +11,12 @@ final class ModelStore: ObservableObject {
         let id: String              // file name
         let name: String
         let detail: String
-        let approximateBytes: Int64
+        let bytes: Int64
+        let sha256: String
 
+        /// Pinned to one revision, so the file always matches `sha256`.
         var url: URL {
-            URL(string: "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/\(id)")!
+            URL(string: "https://huggingface.co/ggerganov/whisper.cpp/resolve/5359861c739e955e79d9a303bcbc70fb988958b1/\(id)")!
         }
     }
 
@@ -21,16 +24,19 @@ final class ModelStore: ObservableObject {
         Model(id: "ggml-large-v3-turbo-q5_0.bin",
               name: "Turbo (recommended)",
               detail: "Best accuracy, fast on Apple Silicon",
-              approximateBytes: 547_000_000),
+              bytes: 574_041_195,
+              sha256: "394221709cd5ad1f40c46e6031ca61bce88931e6e088c188294c6d5a55ffa7e2"),
         Model(id: "ggml-small-q5_1.bin",
               name: "Small",
               detail: "Lighter and quicker, noticeably less accurate",
-              approximateBytes: 181_000_000),
+              bytes: 190_085_487,
+              sha256: "ae85e4a935d7a567bd102fe55afc16bb595bdb618e11b2fc7591bc08120411bb"),
     ]
 
     enum State: Equatable {
         case missing
         case downloading(progress: Double)
+        case checking
         case ready(URL)
         case failed(String)
     }
@@ -39,6 +45,9 @@ final class ModelStore: ObservableObject {
 
     private var task: URLSessionDownloadTask?
     private var observation: NSKeyValueObservation?
+    /// Counts downloads and cancels, so a cancelled download that reports late
+    /// can't touch the one started after it.
+    private var attempt = 0
 
     nonisolated static var directory: URL {
         let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
@@ -54,8 +63,11 @@ final class ModelStore: ObservableObject {
             return URL(fileURLWithPath: configured)
         }
         for model in available {
+            // A file of the wrong size (a login page saved by hotel Wi-Fi, say)
+            // counts as not downloaded, so setup offers it again.
             let candidate = directory.appendingPathComponent(model.id)
-            if fm.fileExists(atPath: candidate.path) { return candidate }
+            let size = (try? fm.attributesOfItem(atPath: candidate.path)[.size] as? Int64) ?? nil
+            if size == model.bytes { return candidate }
         }
         // Respect a manually maintained collection.
         let manual = fm.homeDirectoryForCurrentUser.appendingPathComponent("whisper-models")
@@ -66,8 +78,15 @@ final class ModelStore: ObservableObject {
         return nil
     }
 
+    private var isInstalling: Bool {
+        switch state {
+        case .downloading, .checking: return true
+        case .missing, .ready, .failed: return false
+        }
+    }
+
     func refresh(configured: String?) {
-        if case .downloading = state { return }
+        if isInstalling { return }
         if let existing = Self.locateExisting(preferring: configured) {
             state = .ready(existing)
         } else {
@@ -76,15 +95,17 @@ final class ModelStore: ObservableObject {
     }
 
     func download(_ model: Model) {
-        if case .downloading = state { return }
+        if isInstalling { return }
         state = .downloading(progress: 0)
+        attempt += 1
+        let attempt = attempt
 
         let destination = Self.directory.appendingPathComponent(model.id)
         try? FileManager.default.createDirectory(at: Self.directory, withIntermediateDirectories: true)
 
         let task = URLSession.shared.downloadTask(with: model.url) { [weak self] temporary, response, error in
             // URLSession deletes `temporary` the moment this handler returns,
-            // so the move cannot be deferred to the main actor.
+            // so checking and moving it cannot be deferred to the main actor.
             let outcome: State?
             if let error {
                 outcome = (error as? URLError)?.code == .cancelled
@@ -92,10 +113,18 @@ final class ModelStore: ObservableObject {
                     : .failed(error.localizedDescription)
             } else if let temporary,
                       let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) {
+                Task { @MainActor in
+                    guard let self, self.attempt == attempt, case .downloading = self.state else { return }
+                    self.state = .checking
+                }
                 do {
-                    try? FileManager.default.removeItem(at: destination)
-                    try FileManager.default.moveItem(at: temporary, to: destination)
-                    outcome = .ready(destination)
+                    if try Self.sha256(of: temporary) == model.sha256 {
+                        try? FileManager.default.removeItem(at: destination)
+                        try FileManager.default.moveItem(at: temporary, to: destination)
+                        outcome = .ready(destination)
+                    } else {
+                        outcome = .failed("The download arrived damaged — please try again.")
+                    }
                 } catch {
                     outcome = .failed(explain(error))
                 }
@@ -104,7 +133,7 @@ final class ModelStore: ObservableObject {
             }
 
             Task { @MainActor in
-                guard let self else { return }
+                guard let self, self.attempt == attempt else { return }
                 self.observation = nil
                 self.task = nil
                 if let outcome { self.state = outcome }
@@ -112,9 +141,12 @@ final class ModelStore: ObservableObject {
         }
 
         observation = task.progress.observe(\.fractionCompleted) { [weak self] progress, _ in
+            let percent = (progress.fractionCompleted * 100).rounded(.down) / 100
             Task { @MainActor in
-                guard let self, case .downloading = self.state else { return }
-                self.state = .downloading(progress: progress.fractionCompleted)
+                // Whole percents only: it reports thousands of times.
+                guard let self, self.attempt == attempt,
+                      case .downloading(let shown) = self.state, shown < percent else { return }
+                self.state = .downloading(progress: percent)
             }
         }
 
@@ -123,9 +155,20 @@ final class ModelStore: ObservableObject {
     }
 
     func cancel() {
+        attempt += 1
         task?.cancel()
         task = nil
         observation = nil
         state = .missing
+    }
+
+    nonisolated private static func sha256(of file: URL) throws -> String {
+        let handle = try FileHandle(forReadingFrom: file)
+        defer { try? handle.close() }
+        var hasher = SHA256()
+        while let chunk = try autoreleasepool(invoking: { try handle.read(upToCount: 4 << 20) }), !chunk.isEmpty {
+            hasher.update(data: chunk)
+        }
+        return hasher.finalize().map { String(format: "%02x", $0) }.joined()
     }
 }

@@ -24,7 +24,7 @@ menu bar.
 
 Then, in the app:
 
-1. Click the icon and pick a speech model — downloaded once (~550 MB), reused forever.
+1. Click the icon and pick a speech model — downloaded once (~570 MB), reused forever.
 2. Start a recording. macOS asks for **Microphone** and **audio recording**
    permission. Both are required.
 

@@ -53,6 +53,12 @@ struct PanelView: View {
 
             switch state.models.state {
             case .ready:
+                if state.modelJustInstalled, state.status == .idle {
+                    Label("Speech model installed. CallScribe is ready.", systemImage: "checkmark.circle.fill")
+                        .font(.callout)
+                        .foregroundStyle(.green)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
                 controls
             default:
                 ModelSetupView(store: state.models)
@@ -239,7 +245,13 @@ struct ModelSetupView: View {
                 }
             }
 
-        default:
+        case .checking:
+            VStack(alignment: .leading, spacing: 6) {
+                Text("Checking the download…").font(.callout)
+                ProgressView().controlSize(.small)
+            }
+
+        case .missing, .failed, .ready:
             VStack(alignment: .leading, spacing: 8) {
                 Text("One-time setup").font(.callout).bold()
                 Text("CallScribe transcribes on your Mac, so it needs to download a speech model once. Nothing is ever sent to a server.")
@@ -257,7 +269,7 @@ struct ModelSetupView: View {
                         store.download(model)
                     } label: {
                         VStack(alignment: .leading, spacing: 1) {
-                            Text("\(model.name) · \(model.approximateBytes / 1_000_000) MB")
+                            Text("\(model.name) · \(model.bytes / 1_000_000) MB")
                             Text(model.detail).font(.caption).foregroundStyle(.secondary)
                         }
                         .frame(maxWidth: .infinity, alignment: .leading)

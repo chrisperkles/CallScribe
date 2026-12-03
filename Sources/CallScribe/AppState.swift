@@ -1,5 +1,6 @@
 import Foundation
 import AppKit
+import Combine
 import SwiftUI
 import UserNotifications
 
@@ -15,7 +16,9 @@ final class AppState: ObservableObject {
 
     @Published private(set) var status: Status = .idle
     @Published private(set) var recent: [URL] = []      // transcript files, newest first
-    @Published var models = ModelStore()
+    let models = ModelStore()
+    /// The speech model was just downloaded: the panel says so until the first recording.
+    @Published private(set) var modelJustInstalled = false
 
     /// Offer to record when another app opens the microphone.
     @Published var detectCalls = UserDefaults.standard.object(forKey: "detectCalls") as? Bool ?? true {
@@ -55,6 +58,8 @@ final class AppState: ObservableObject {
     /// One offer per call: set once we asked or a recording covered it.
     private var callHandled = false
     private var settings = Settings.load()
+    private var subscriptions: Set<AnyCancellable> = []
+    private static let modelNeeded = "Download a speech model first."
     private var session: (directory: URL, mode: RecordingMode)?
     /// `start` suspends for the permission check before status changes, so a
     /// second click (or the call prompt firing at once) would otherwise start
@@ -78,6 +83,7 @@ final class AppState: ObservableObject {
 
     init() {
         models.refresh(configured: settings.modelPath)
+        watchModels()
         loadRecent()
         UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound]) { _, _ in }
         LaunchAtLogin.enableOnFirstRun()
@@ -142,7 +148,7 @@ final class AppState: ObservableObject {
         models.refresh(configured: settings.modelPath)
 
         guard case .ready = models.state else {
-            status = .failed("Download a speech model first.")
+            status = .failed(Self.modelNeeded)
             return
         }
         if let missing = settings.missingDependency(modelURL: modelURL) {
@@ -172,6 +178,7 @@ final class AppState: ObservableObject {
             }
 
             session = (directory, mode)
+            modelJustInstalled = false
             status = .recording(mode: mode, since: Date())
         } catch {
             systemAudio.stop()
@@ -284,6 +291,36 @@ final class AppState: ObservableObject {
     var modelURL: URL? {
         if case .ready(let url) = models.state { return url }
         return nil
+    }
+
+    // MARK: - Speech model
+
+    private func watchModels() {
+        // Views observe AppState, and a change inside an object it holds doesn't
+        // reach them by itself: a finished download left the panel on its
+        // download buttons until CallScribe was restarted.
+        models.objectWillChange
+            .sink { [weak self] in self?.objectWillChange.send() }
+            .store(in: &subscriptions)
+
+        models.$state
+            .scan((models.state, models.state)) { ($0.1, $1) }
+            .sink { [weak self] old, new in self?.modelChanged(from: old, to: new) }
+            .store(in: &subscriptions)
+    }
+
+    /// The panel is usually closed by the time 570 MB have arrived.
+    private func modelChanged(from old: ModelStore.State, to new: ModelStore.State) {
+        switch (old, new) {
+        case (.downloading, .ready), (.checking, .ready):
+            modelJustInstalled = true
+            if status == .failed(Self.modelNeeded) { status = .idle }
+            notify(title: "CallScribe is ready", body: "The speech model is installed. You can start recording.")
+        case (.downloading, .failed(let message)), (.checking, .failed(let message)):
+            notify(title: "Speech model not installed", body: message)
+        default:
+            break
+        }
     }
 
     // MARK: - Call detection
