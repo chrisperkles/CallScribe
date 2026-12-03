@@ -3,6 +3,15 @@
   <channel>
     <title>CallScribe</title>
     <item>
+      <title>1.3.1</title>
+      <pubDate>Thu, 03 Dec 2026 12:25:46 GMT</pubDate>
+      <sparkle:version>26</sparkle:version>
+      <sparkle:shortVersionString>1.3.1</sparkle:shortVersionString>
+      <sparkle:minimumSystemVersion>15.0</sparkle:minimumSystemVersion>
+      <description><![CDATA[<ul><li>First-time setup: when the speech model has finished downloading, CallScribe is ready right away. No restart needed.</li><li>The download is checked before it is used, and a message tells you when it is ready or if it needs another try.</li></ul>]]></description>
+      <enclosure url="https://github.com/chrisperkles/CallScribe/releases/download/v1.3.1/CallScribe-1.3.1.dmg" sparkle:edSignature="4OnrnU1S30RNsw8322MagVAUq84MifsYsvHkCGiwDwB05cqNpSTKZCqTJLpSyIOAwH6xxXtZBd7xRANbXS1BDw==" length="4675075" type="application/octet-stream"/>
+    </item>
+    <item>
       <title>1.3.0</title>
       <pubDate>Tue, 24 Nov 2026 13:57:29 GMT</pubDate>
       <sparkle:version>23</sparkle:version>
