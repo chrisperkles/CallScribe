@@ -17,6 +17,8 @@ final class AppState: ObservableObject {
     @Published private(set) var status: Status = .idle
     @Published private(set) var recent: [URL] = []      // transcript files, newest first
     let models = ModelStore()
+    /// Screen and window videos, independent of the call recording.
+    let screen = ScreenRecorder(folder: { Settings.load().recordingsRoot })
     /// The speech model was just downloaded: the panel says so until the first recording.
     @Published private(set) var modelJustInstalled = false
 
@@ -83,6 +85,7 @@ final class AppState: ObservableObject {
 
     init() {
         models.refresh(configured: settings.modelPath)
+        screen.isCallRecording = { [weak self] call in self?.currentCall == call }
         watchModels()
         loadRecent()
         UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound]) { _, _ in }
@@ -97,6 +100,12 @@ final class AppState: ObservableObject {
                 AudioCompressor.compressFinishedSessions(in: root)
             }
         }
+        // Likewise call videos whose shrinking a quit cut short.
+        let root = settings.recordingsRoot
+        let quality = screen.quality
+        Task.detached(priority: .background) {
+            await VideoCompressor.finishInterrupted(in: root, fallback: quality)
+        }
 
         // Closing the lid mid-recording would record a silent gap at best and,
         // if the audio devices change across sleep, nothing at all afterwards.
@@ -105,8 +114,9 @@ final class AppState: ObservableObject {
             forName: NSWorkspace.willSleepNotification, object: nil, queue: .main
         ) { [weak self] _ in
             MainActor.assumeIsolated {
-                guard let self, self.isRecording else { return }
-                self.stop()
+                guard let self else { return }
+                self.screen.stopAndWait()
+                if self.isRecording { self.stop() }
             }
         }
 
@@ -118,6 +128,7 @@ final class AppState: ObservableObject {
             MainActor.assumeIsolated {
                 self?.systemAudio.stop()
                 self?.mic.stop()
+                self?.screen.stopAndWait()
             }
         }
 
@@ -135,6 +146,19 @@ final class AppState: ObservableObject {
     }
 
     // MARK: - Actions
+
+    /// The running call or room recording, which a video can be added to.
+    var currentCall: ScreenRecorder.CallLink? {
+        guard case .recording(_, let since) = status, let session else { return nil }
+        return .init(directory: session.directory, since: since)
+    }
+
+    /// "Add Video" mid-call: the screen or a window from now on, saved in the
+    /// call's folder and stopped with the call.
+    func addVideo(_ target: ScreenRecorder.Target) {
+        guard let call = currentCall else { return }
+        screen.pick(target, for: call)
+    }
 
     func start(mode: RecordingMode) async {
         guard !isRecording, !isBusy, !isStarting else { return }
@@ -193,6 +217,12 @@ final class AppState: ObservableObject {
         callPrompt.dismiss()
         let (directory, mode) = session
 
+        // A video added to this call ends with it. Its file must be complete
+        // before the folder is renamed after the call's title.
+        let video = screen.finishVideo(ofCallIn: directory)
+        let videoQualities = screen.takeVideoQualities(ofCallIn: directory)
+        let videoQuality = screen.quality
+
         let systemError = systemAudio.stop()
         let micError = mic.stop()
         self.session = nil
@@ -232,10 +262,11 @@ final class AppState: ObservableObject {
             return
         }
 
-        Task.detached(priority: .userInitiated) { [tracks] in
+        Task.detached(priority: .userInitiated) { [tracks, video] in
             do {
                 let transcriber = Transcriber(settings: settings, modelPath: modelPath)
                 _ = try transcriber.run(tracks: tracks, in: directory)
+                await video?.value
 
                 // "2026-11-23 13.22.17 – Reform – Challenge-App" where Apple
                 // Intelligence is available; the plain date name everywhere else.
@@ -259,6 +290,9 @@ final class AppState: ObservableObject {
                 if settings.compressAudio {
                     AudioCompressor.compressSession(at: named.directory)
                 }
+                // Videos added to the call, each at the size it was recorded at.
+                await VideoCompressor.compressSession(
+                    at: named.directory, qualities: videoQualities, fallback: videoQuality)
             } catch {
                 let message = explain(error)
                 await MainActor.run {
@@ -302,10 +336,26 @@ final class AppState: ObservableObject {
         models.objectWillChange
             .sink { [weak self] in self?.objectWillChange.send() }
             .store(in: &subscriptions)
+        // Same for the menu bar icon, which shows a running screen recording.
+        screen.objectWillChange
+            .sink { [weak self] in self?.objectWillChange.send() }
+            .store(in: &subscriptions)
 
         models.$state
             .scan((models.state, models.state)) { ($0.1, $1) }
             .sink { [weak self] old, new in self?.modelChanged(from: old, to: new) }
+            .store(in: &subscriptions)
+
+        // A background download that failed: the panel shows it too, but is
+        // usually closed by then.
+        models.$pending
+            .compactMap { $0 }
+            .filter { $0.failure != nil }
+            .removeDuplicates()
+            .sink { [weak self] pending in
+                guard let failure = pending.failure else { return }
+                self?.notify(title: "\(pending.model.name) not installed", body: failure)
+            }
             .store(in: &subscriptions)
     }
 
@@ -318,6 +368,10 @@ final class AppState: ObservableObject {
             notify(title: "CallScribe is ready", body: "The speech model is installed. You can start recording.")
         case (.downloading, .failed(let message)), (.checking, .failed(let message)):
             notify(title: "Speech model not installed", body: message)
+        case (.ready(let before), .ready(let after)) where before != after:
+            // Another model downloaded in the background, or picked in the menu.
+            let name = ModelStore.model(at: after)?.name ?? after.lastPathComponent
+            notify(title: "Now transcribing with \(name)", body: "From the next recording on.")
         default:
             break
         }

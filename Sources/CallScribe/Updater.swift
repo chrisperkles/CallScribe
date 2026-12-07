@@ -9,8 +9,8 @@ import Sparkle
 ///
 /// A daily check that finds something doesn't pop up mid-call: it waits in the
 /// panel as "Update to CallScribe 1.2…" until you open it. And an update is
-/// never installed while a recording or transcription is running — the
-/// relaunch is held back until the app is idle again.
+/// never installed while a recording (call, room or screen) or transcription
+/// is running — the relaunch is held back until the app is idle again.
 @MainActor
 final class Updater: NSObject, ObservableObject, SPUUpdaterDelegate, SPUStandardUserDriverDelegate {
 
@@ -36,7 +36,8 @@ final class Updater: NSObject, ObservableObject, SPUUpdaterDelegate, SPUStandard
             .store(in: &subscriptions)
 
         state.$status
-            .sink { [weak self] status in self?.statusChanged(status) }
+            .combineLatest(state.screen.$state)
+            .sink { [weak self] status, screen in self?.statusChanged(status, screen: screen) }
             .store(in: &subscriptions)
 
         // A build without a feed (a source build that didn't set one) has
@@ -55,10 +56,14 @@ final class Updater: NSObject, ObservableObject, SPUUpdaterDelegate, SPUStandard
         controller.checkForUpdates(nil)
     }
 
-    private func statusChanged(_ status: AppState.Status) {
+    private func statusChanged(_ status: AppState.Status, screen: ScreenRecorder.State) {
         switch status {
         case .recording, .transcribing: isBusy = true
         case .idle, .failed: isBusy = false
+        }
+        switch screen {
+        case .picking, .starting, .recording, .saving: isBusy = true
+        case .idle, .failed: break
         }
         guard !isBusy, let install = postponedInstall else { return }
         postponedInstall = nil

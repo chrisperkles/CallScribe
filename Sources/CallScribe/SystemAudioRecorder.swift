@@ -69,6 +69,10 @@ final class SystemAudioRecorder: @unchecked Sendable {
     /// Set when the IOProc hits a write error, so `stop()` can surface it.
     private var writeFailure: Error?
 
+    /// Whether the IOProc's buffer layout has been logged since the capture
+    /// was (re)built.
+    private var layoutLogged = false
+
     private let queue = DispatchQueue(label: "at.skyline.CallScribe.systemtap")
 
     private(set) var isRunning = false
@@ -283,6 +287,7 @@ final class SystemAudioRecorder: @unchecked Sendable {
     private func adopt(_ streamFormat: AVAudioFormat) {
         queue.sync {
             format = streamFormat
+            layoutLogged = false
             if let file, streamFormat != file.processingFormat {
                 converter = AVAudioConverter(from: streamFormat, to: file.processingFormat)
             } else {
@@ -295,7 +300,37 @@ final class SystemAudioRecorder: @unchecked Sendable {
 
     private func handle(_ inputData: UnsafePointer<AudioBufferList>) {
         guard let format, let file, writeFailure == nil else { return }
-        guard let buffer = AVAudioPCMBuffer(pcmFormat: format, bufferListNoCopy: inputData) else { return }
+
+        // The aggregate's input is the clock device's own input streams, then
+        // the tap's. Speakers have no input, so usually that is the tap alone;
+        // but a USB headset or conference speakerphone set as the output (or a
+        // virtual machine's sound device) has a microphone too, and its
+        // streams come first. Read as the tap, that list matched no format and
+        // every buffer was dropped: the far end of the call came out empty.
+        let all = UnsafeMutableAudioBufferListPointer(UnsafeMutablePointer(mutating: inputData))
+        let tapBuffers = format.isInterleaved ? 1 : Int(format.channelCount)
+        if !layoutLogged {
+            layoutLogged = true
+            let layout = all.map { "\($0.mNumberChannels)ch" }.joined(separator: " + ")
+            log.notice("System audio: input buffers \(layout, privacy: .public), the tap is the last \(tapBuffers)")
+        }
+        guard all.count >= tapBuffers else { return }
+
+        var tapList: UnsafeMutableAudioBufferListPointer?
+        defer { tapList.map { free($0.unsafeMutablePointer) } }
+        let source: UnsafePointer<AudioBufferList>
+        if all.count == tapBuffers {
+            source = inputData
+        } else {
+            let list = AudioBufferList.allocate(maximumBuffers: tapBuffers)
+            for index in 0..<tapBuffers {
+                list[index] = all[all.count - tapBuffers + index]
+            }
+            tapList = list
+            source = UnsafePointer(list.unsafeMutablePointer)
+        }
+
+        guard let buffer = AVAudioPCMBuffer(pcmFormat: format, bufferListNoCopy: source) else { return }
         do {
             if let converter {
                 try file.write(from: converter.convertLive(buffer))

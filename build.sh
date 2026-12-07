@@ -28,13 +28,18 @@ MODE="${1:-}"
 # The speech engine is compiled statically and lives inside the bundle, so the
 # finished app has no Homebrew, ffmpeg or Python dependency at runtime.
 [ -x vendor/bin/whisper-cli ] || ./vendor-whisper.sh
+# Cohere Transcribe runs in CrispASR, built the same way, with its voice
+# activity detection model next to it.
+[ -x vendor/bin/crispasr ] && [ -f vendor/models/ggml-silero-v6.2.0.bin ] || ./vendor-crispasr.sh
 
 swift build -c release
 
 rm -rf "$APP"
-mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources/bin" "$APP/Contents/Frameworks"
+mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources/bin" "$APP/Contents/Resources/models" "$APP/Contents/Frameworks"
 cp ".build/release/${APP_NAME}" "$APP/Contents/MacOS/${APP_NAME}"
 cp vendor/bin/whisper-cli "$APP/Contents/Resources/bin/whisper-cli"
+cp vendor/bin/crispasr "$APP/Contents/Resources/bin/crispasr"
+cp vendor/models/ggml-silero-v6.2.0.bin "$APP/Contents/Resources/models/ggml-silero-v6.2.0.bin"
 
 # The app icon (Resources/AppIcon/README.md): macOS 26 and later draw the
 # layered AppIcon.icon, compiled into Assets.car; older macOS the .icns, which
@@ -110,8 +115,10 @@ fi
 for code in "$SPARKLE/Versions/B/Autoupdate" "$SPARKLE/Versions/B/Updater.app" "$SPARKLE"; do
     codesign --force ${SIGN_FLAGS[@]+"${SIGN_FLAGS[@]}"} --sign "${IDENTITY:--}" "$code"
 done
-codesign --force ${SIGN_FLAGS[@]+"${SIGN_FLAGS[@]}"} --entitlements CallScribe.entitlements \
-    --sign "${IDENTITY:--}" "$APP/Contents/Resources/bin/whisper-cli"
+for engine in whisper-cli crispasr; do
+    codesign --force ${SIGN_FLAGS[@]+"${SIGN_FLAGS[@]}"} --entitlements CallScribe.entitlements \
+        --sign "${IDENTITY:--}" "$APP/Contents/Resources/bin/$engine"
+done
 codesign --force ${SIGN_FLAGS[@]+"${SIGN_FLAGS[@]}"} --entitlements CallScribe.entitlements \
     --identifier "$BUNDLE_ID" --sign "${IDENTITY:--}" "$APP"
 codesign --verify --deep --strict "$APP"

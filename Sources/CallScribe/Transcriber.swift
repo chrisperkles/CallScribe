@@ -2,8 +2,9 @@ import Foundation
 import NaturalLanguage
 import OSLog
 
-/// Converts each track to whisper's input format, transcribes it, and interleaves
-/// the results into one chronological, speaker-labelled transcript.
+/// Converts each track to 16 kHz mono, transcribes it — with Cohere Transcribe
+/// (CrispASR) or whisper, whichever the model is for — and interleaves the
+/// results into one chronological, speaker-labelled transcript.
 struct Transcriber {
 
     struct Track {
@@ -27,6 +28,9 @@ struct Transcriber {
         self.modelPath = modelPath
     }
 
+    private var engine: SpeechEngine { SpeechEngine.of(model: modelPath) }
+    private var threads: String { String(ProcessInfo.processInfo.activeProcessorCount) }
+
     /// Returns the URL of the merged transcript.
     func run(tracks: [Track], in directory: URL) throws -> URL {
         var cues: [Cue] = []
@@ -47,7 +51,11 @@ struct Transcriber {
                 continue
             }
 
-            let language = chooseLanguage(of: track.label, prepared: prepared, wav: wav, heardLanguage: heardLanguage)
+            var language = chooseLanguage(of: track.label, prepared: prepared, wav: wav, heardLanguage: heardLanguage)
+            if engine == .cohere, !Self.cohereLanguages.contains(language) {
+                // Cohere refuses a language it wasn't trained on; let it pick.
+                language = "auto"
+            }
 
             let prefix = directory.appendingPathComponent(track.label.lowercased())
             try transcribe(wav: wav, outputPrefix: prefix, language: language)
@@ -110,6 +118,18 @@ struct Transcriber {
                     .filter { $0.speaker != cue.speaker && $0.start < cue.end && $0.end > cue.start }
                     .reduce(into: Set<String>()) { $0.formUnion(Self.words($1.text)) }
                 isEcho = !words.isEmpty && Double(words.intersection(heard).count) >= Double(words.count) / 2
+            } else if !isEcho, cue.speaker != Self.systemAudioLabel, loudestOther > ownEnergy * 2 {
+                // Speakerphone: the far end, played into the room, comes back
+                // through the mic nearly as loud as the call itself, so the
+                // loudness rule misses it (Lorenzo, 2026-09-28: echo at 1.4x
+                // median, real speech up to 1.7x). It still says what the other
+                // side said at that moment, word for word. Dropping such a line
+                // loses nothing: its words are in the transcript already.
+                let words = Self.words(cue.text)
+                let heard = cues
+                    .filter { $0.speaker != cue.speaker && $0.start < cue.end + 1 && $0.end > cue.start - 1 }
+                    .reduce(into: Set<String>()) { $0.formUnion(Self.words($1.text)) }
+                isEcho = words.count >= 3 && Double(words.intersection(heard).count) >= Double(words.count) * 0.6
             }
             if isEcho {
                 log.info("Dropping bleed on \(cue.speaker, privacy: .public): \(cue.text)")
@@ -117,6 +137,12 @@ struct Transcriber {
             return !isEcho
         }
     }
+
+    static let pauseForNewBlock: TimeInterval = 30
+    static let longestBlock: TimeInterval = 180
+
+    /// The languages Cohere Transcribe 2 was trained on.
+    static let cohereLanguages: Set<String> = ["ar", "de", "el", "en", "es", "fr", "it", "ja", "ko", "nl", "pl", "pt", "vi", "zh"]
 
     /// The label of the system-audio track: the far end of a call.
     static let systemAudioLabel = "Them"
@@ -170,8 +196,44 @@ struct Transcriber {
         return choice
     }
 
-    /// Whisper's guess for the first 30 seconds of a file, with its probability.
+    /// The language of a 30-second excerpt, with a confidence.
     private func detectLanguage(in wav: URL) throws -> (String, Double)? {
+        switch engine {
+        case .whisper: return try whisperLanguage(in: wav)
+        case .cohere: return try cohereLanguage(in: wav)
+        }
+    }
+
+    /// Cohere doesn't report the language it heard, but left to choose it
+    /// writes in it, so the excerpt is transcribed that way and the text's
+    /// language read with NaturalLanguage, among the allowed languages only.
+    private func cohereLanguage(in wav: URL) throws -> (String, Double)? {
+        let prefix = wav.deletingPathExtension()
+        let text = prefix.appendingPathExtension("txt")
+        defer { try? FileManager.default.removeItem(at: text) }
+        try Shell.run(settings.crispasrPath, [
+            "-m", modelPath,
+            "-f", wav.path,
+            "-l", "auto",
+            "--transcript-mode", "clean",
+            "-otxt", "-of", prefix.path,
+            "-t", threads, "-np",
+        ])
+        guard let heard = try? String(contentsOf: text, encoding: .utf8),
+              heard.split(separator: " ").count >= 5 else { return nil }
+
+        let recognizer = NLLanguageRecognizer()
+        if !settings.languages.isEmpty {
+            recognizer.languageConstraints = settings.languages.map { NLLanguage(rawValue: $0) }
+        }
+        recognizer.processString(heard)
+        guard let (language, confidence) = recognizer.languageHypotheses(withMaximum: 1).first else { return nil }
+        let code = language.rawValue.split(separator: "-").first.map(String.init) ?? language.rawValue
+        return (code, confidence)
+    }
+
+    /// Whisper's guess for the first 30 seconds of a file, with its probability.
+    private func whisperLanguage(in wav: URL) throws -> (String, Double)? {
         let output = try Shell.run(settings.whisperPath, [
             "-m", modelPath,
             "-f", wav.path,
@@ -190,6 +252,60 @@ struct Transcriber {
     }
 
     private func transcribe(wav: URL, outputPrefix: URL, language: String) throws {
+        switch engine {
+        case .whisper: try whisper(wav: wav, outputPrefix: outputPrefix, language: language)
+        case .cohere: try cohere(wav: wav, outputPrefix: outputPrefix, language: language)
+        }
+    }
+
+    private func cohere(wav: URL, outputPrefix: URL, language: String) throws {
+        try Self.explainingModelFailures(model: modelPath) {
+            try runCohere(wav: wav, outputPrefix: outputPrefix, language: language)
+        }
+    }
+
+    /// CrispASR's own words for a model it can't load ("invalid magic
+    /// characters", "file truncated?") mean nothing to the person reading them.
+    private static func explainingModelFailures(model: String, _ body: () throws -> Void) throws {
+        do {
+            try body()
+        } catch let failure as Shell.Failure
+            where ["failed to load", "invalid magic", "failed to initialize", "file truncated"]
+                .contains(where: failure.output.contains) {
+            throw ModelUnreadable(path: model)
+        }
+    }
+
+    struct ModelUnreadable: LocalizedError {
+        let path: String
+        var errorDescription: String? {
+            "The speech model can't be read; the file may be damaged (\\((path as NSString).lastPathComponent)). "
+                + "Delete it in ~/Library/Application Support/CallScribe/Models and download it again under ⚙︎ › Speech Model. "
+                + "The recording itself is safe."
+        }
+    }
+
+    private func runCohere(wav: URL, outputPrefix: URL, language: String) throws {
+        try Shell.run(settings.crispasrPath, [
+            "-m", modelPath,
+            "-f", wav.path,
+            "-osrt",
+            // One cue per sentence, timed from Cohere's word timestamps.
+            "-sp",
+            "-of", outputPrefix.path,
+            "-t", threads, "-np",
+            "-l", language,
+            // Without "ähm", stutters and restarts.
+            "--transcript-mode", "clean",
+            // Utterance-bounded slices: on fixed 30-second windows Cohere
+            // writes text over long pauses and loses words where a window
+            // cuts a sentence. The model ships inside the app, so CrispASR
+            // never downloads one.
+            "--vad", "-vm", settings.vadModelPath,
+        ])
+    }
+
+    private func whisper(wav: URL, outputPrefix: URL, language: String) throws {
         var arguments = [
             "-m", modelPath,
             "-f", wav.path,
@@ -220,8 +336,8 @@ struct Transcriber {
                   let start = Self.seconds(fromSRTStamp: stamps[0]),
                   let end = Self.seconds(fromSRTStamp: stamps[1]) else { continue }
 
-            let text = lines[(arrowIndex + 1)...].joined(separator: " ")
-                .trimmingCharacters(in: .whitespacesAndNewlines)
+            let text = Self.trimmingFillers(lines[(arrowIndex + 1)...].joined(separator: " ")
+                .trimmingCharacters(in: .whitespacesAndNewlines))
             guard !text.isEmpty, !Self.isHallucination(text, duration: end - start) else { continue }
 
             cues.append(Cue(start: start, end: end, speaker: speaker,
@@ -269,6 +385,32 @@ struct Transcriber {
     /// or more 155 times, and less only 4 times.
     private static let windowFillers: Set<String> = ["vielen dank.", "danke.", "danke schön.", "thanks."]
 
+    /// Backchannel and hesitation sounds. Cohere writes them down even in its
+    /// clean mode ("Mhm.", "Mhm aber wie …"); alone on a line they are noise
+    /// in a transcript, and at the edge of a sentence they get in the way.
+    private static let fillers: Set<String> = [
+        "mhm", "mm-hmm", "mm-hm", "mhmh", "mm", "hm", "hmm", "uh-huh", "äh", "ähm", "öhm", "ehm", "uh",
+        // Not "um": in German it starts sentences ("Um zehn Uhr …").
+    ]
+
+    /// The text without fillers at its start and end; empty when it held nothing else.
+    static func trimmingFillers(_ text: String) -> String {
+        var words = text.split(separator: " ").map(String.init)
+        let bare = { (word: String) in word.lowercased().trimmingCharacters(in: .punctuationCharacters) }
+        var trimmedStart = false
+        while let first = words.first, fillers.contains(bare(first)) { words.removeFirst(); trimmedStart = true }
+        var dropped = false
+        while let last = words.last, fillers.contains(bare(last)) { words.removeLast(); dropped = true }
+        guard var result = words.first.map({ _ in words.joined(separator: " ") }) else { return "" }
+
+        // "Ja, mm-hmm." → "Ja."
+        if dropped, let lastCharacter = result.last, ",;:".contains(lastCharacter) {
+            result.removeLast()
+            result += "."
+        }
+        return trimmedStart ? result.prefix(1).uppercased() + result.dropFirst() : result
+    }
+
     static func isHallucination(_ text: String, duration: TimeInterval = 0) -> Bool {
         let key = text.lowercased().trimmingCharacters(in: .whitespacesAndNewlines)
         return junk.contains(key) || (duration >= 25 && windowFillers.contains(key))
@@ -279,12 +421,21 @@ struct Transcriber {
 
         var out = ""
         var lastSpeaker: String?
+        var blockStart: TimeInterval = 0
+        var lastEnd: TimeInterval = 0
         for cue in cues {
-            if cue.speaker != lastSpeaker {
+            // A new heading when the speaker changes, and also after a long
+            // pause or a few minutes of one voice, so a room recording or a
+            // long talk isn't one block under a single time.
+            if cue.speaker != lastSpeaker
+                || cue.start - lastEnd >= Self.pauseForNewBlock
+                || cue.start - blockStart >= Self.longestBlock {
                 out += "\n[\(Self.clock(cue.start))] \(cue.speaker):\n"
                 lastSpeaker = cue.speaker
+                blockStart = cue.start
             }
             out += "  \(cue.text)\n"
+            lastEnd = max(lastEnd, cue.end)
         }
         return out.trimmingCharacters(in: .newlines) + "\n"
     }

@@ -27,9 +27,24 @@ enum RecordingMode: String, CaseIterable, Identifiable {
     }
 }
 
+/// Which program transcribes, decided by the model file: Cohere Transcribe
+/// models are GGUF and run in CrispASR, Whisper models are ggml .bin files.
+enum SpeechEngine: Sendable {
+    case whisper
+    case cohere
+
+    static func of(model path: String) -> SpeechEngine {
+        path.lowercased().hasSuffix(".gguf") ? .cohere : .whisper
+    }
+}
+
 /// Paths and options, overridable with `defaults write at.skyline.CallScribe <key> <value>`.
 struct Settings {
     var whisperPath: String
+    /// CrispASR, which runs Cohere Transcribe.
+    var crispasrPath: String
+    /// Silero voice activity detection, which Cohere needs on long audio.
+    var vadModelPath: String
     var modelPath: String?
     /// Languages the calls are in, as whisper codes ("de", "en"). One: every
     /// track is transcribed in it. Several: each track in whichever of them it
@@ -50,6 +65,8 @@ struct Settings {
 
         return Settings(
             whisperPath: defaults.string(forKey: "whisperPath") ?? bundledWhisper(),
+            crispasrPath: defaults.string(forKey: "crispasrPath") ?? bundled("crispasr", in: "bin"),
+            vadModelPath: defaults.string(forKey: "vadModelPath") ?? bundled("ggml-silero-v6.2.0.bin", in: "models"),
             modelPath: defaults.string(forKey: "modelPath"),
             languages: spokenLanguages(defaults),
             recordingsRoot: defaults.string(forKey: "recordingsRoot").map { URL(fileURLWithPath: $0) }
@@ -80,12 +97,30 @@ struct Settings {
         return fallbacks.first { FileManager.default.isExecutableFile(atPath: $0) } ?? fallbacks[0]
     }
 
+    /// A file shipped inside the app; from a bare `swift build`, the copy in vendor/.
+    static func bundled(_ name: String, in folder: String) -> String {
+        if let url = Bundle.main.url(forResource: name, withExtension: nil, subdirectory: folder) {
+            return url.path
+        }
+        let repository = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        return repository.appendingPathComponent("vendor/\(folder)/\(name)").path
+    }
+
     /// Human-readable reason the pipeline can't run, or nil if everything is in place.
     func missingDependency(modelURL: URL?) -> String? {
-        if !FileManager.default.isExecutableFile(atPath: whisperPath) {
-            return "The speech engine is missing from the app bundle. Reinstall CallScribe."
+        guard let modelURL else { return "No speech model downloaded yet." }
+        let fm = FileManager.default
+        switch SpeechEngine.of(model: modelURL.path) {
+        case .whisper:
+            if !fm.isExecutableFile(atPath: whisperPath) {
+                return "The speech engine is missing from the app bundle. Reinstall CallScribe."
+            }
+        case .cohere:
+            if !fm.isExecutableFile(atPath: crispasrPath) || !fm.fileExists(atPath: vadModelPath) {
+                return "The Cohere speech engine is missing from the app bundle. Reinstall CallScribe."
+            }
         }
-        if modelURL == nil { return "No speech model downloaded yet." }
         return nil
     }
 }

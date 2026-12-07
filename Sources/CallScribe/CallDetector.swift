@@ -41,6 +41,9 @@ final class CallDetector {
         "com.apple.Siri", "com.apple.siri", "com.apple.SpeechRecognitionCore",
         "com.apple.speech", "com.apple.accessibility", "com.apple.universalaccessd",
         "com.apple.VoiceControl", "com.apple.VoiceMemos",
+        // ScreenCaptureKit's daemon: it holds the mic for a screen video with
+        // sound, CallScribe's own included, which then asked "Record this call?".
+        "com.apple.replayd",
     ]
 
     /// System processes that hold the mic on behalf of an app.
