@@ -102,41 +102,81 @@ struct Transcriber {
     private func suppressBleed(in cues: [Cue], analyses: [String: AudioPrep.Result]) -> [Cue] {
         guard analyses.count > 1 else { return cues }
 
-        return cues.filter { cue in
-            guard let own = analyses[cue.speaker] else { return true }
+        /// How much louder the other track is than this cue's own over its span.
+        func otherToOwn(_ cue: Cue) -> Float? {
+            guard let own = analyses[cue.speaker] else { return nil }
             let ownEnergy = own.energy(from: cue.start, to: cue.end)
-
             let loudestOther = analyses
                 .filter { $0.key != cue.speaker }
                 .map { $0.value.energy(from: cue.start, to: cue.end) }
                 .max() ?? 0
+            return loudestOther / max(ownEnergy, .leastNonzeroMagnitude)
+        }
 
-            var isEcho = loudestOther > ownEnergy * 3
+        /// The cue's words, and how many of them another track said around the same time.
+        func overlap(_ cue: Cue, slack: TimeInterval) -> (words: Int, heard: Int) {
+            let words = Self.words(cue.text)
+            let heard = cues
+                .filter { $0.speaker != cue.speaker && $0.start < cue.end + slack && $0.end > cue.start - slack }
+                .reduce(into: Set<String>()) { $0.formUnion(Self.words($1.text)) }
+            return (words.count, words.intersection(heard).count)
+        }
+
+        let ratios = cues.map(otherToOwn)
+
+        // Mic lines that repeat the far end almost word for word while it was
+        // louder. Several of them close together mean the call is coming out
+        // of speakers right there, not headphones.
+        let verbatimEchoes = zip(cues, ratios).compactMap { cue, ratio -> TimeInterval? in
+            guard cue.speaker != Self.systemAudioLabel, let ratio, ratio > 1 else { return nil }
+            let (words, heard) = overlap(cue, slack: 1)
+            return words >= 3 && Double(heard) >= Double(words) * Self.verbatimShare ? cue.start : nil
+        }
+        func onSpeakers(at time: TimeInterval) -> Bool {
+            verbatimEchoes.filter { abs($0 - time) <= Self.speakerStretch }.count >= Self.speakerStretchEchoes
+        }
+
+        return zip(cues, ratios).filter { cue, ratio in
+            guard let ratio else { return true }
+
+            var isEcho = ratio > 3
             if isEcho, cue.speaker == Self.systemAudioLabel {
-                let words = Self.words(cue.text)
-                let heard = cues
-                    .filter { $0.speaker != cue.speaker && $0.start < cue.end && $0.end > cue.start }
-                    .reduce(into: Set<String>()) { $0.formUnion(Self.words($1.text)) }
-                isEcho = !words.isEmpty && Double(words.intersection(heard).count) >= Double(words.count) / 2
-            } else if !isEcho, cue.speaker != Self.systemAudioLabel, loudestOther > ownEnergy * 2 {
+                let (words, heard) = overlap(cue, slack: 0)
+                isEcho = words > 0 && Double(heard) >= Double(words) / 2
+            } else if !isEcho, cue.speaker != Self.systemAudioLabel, ratio > 1 {
                 // Speakerphone: the far end, played into the room, comes back
                 // through the mic nearly as loud as the call itself, so the
                 // loudness rule misses it (Lorenzo, 2026-09-28: echo at 1.4x
                 // median, real speech up to 1.7x). It still says what the other
                 // side said at that moment, word for word. Dropping such a line
                 // loses nothing: its words are in the transcript already.
-                let words = Self.words(cue.text)
-                let heard = cues
-                    .filter { $0.speaker != cue.speaker && $0.start < cue.end + 1 && $0.end > cue.start - 1 }
-                    .reduce(into: Set<String>()) { $0.formUnion(Self.words($1.text)) }
-                isEcho = words.count >= 3 && Double(words.intersection(heard).count) >= Double(words.count) * 0.6
+                let (words, heard) = overlap(cue, slack: 1)
+                let matchesMost = words >= 3 && Double(heard) >= Double(words) * 0.6
+                if ratio > 2 {
+                    isEcho = matchesMost
+                } else if onSpeakers(at: cue.start) {
+                    // Laptop speakers come back at 1.2–1.7x (2026-12-11: 2x
+                    // caught 7 of about 300 echoed lines). Below 2x a partial
+                    // match is not proof on its own — "Auch sehr gut." after
+                    // "Sehr gut. Und selbst?" is the user's own answer — so
+                    // only inside a stretch of verbatim echo, where it is the
+                    // speakers again, down to a lone "Ja." heard on both sides.
+                    isEcho = matchesMost || (words > 0 && words < 3 && heard == words)
+                }
             }
             if isEcho {
                 log.info("Dropping bleed on \(cue.speaker, privacy: .public): \(cue.text)")
             }
             return !isEcho
         }
+        .map(\.0)
     }
+
+    /// Share of a mic line's words the far end said too, for a verbatim echo.
+    static let verbatimShare = 0.8
+    /// How close together verbatim echoes must be to mean "on speakers here".
+    static let speakerStretch: TimeInterval = 120
+    static let speakerStretchEchoes = 3
 
     static let pauseForNewBlock: TimeInterval = 30
     static let longestBlock: TimeInterval = 180
