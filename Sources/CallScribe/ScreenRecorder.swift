@@ -178,6 +178,8 @@ final class ScreenRecorder: NSObject, ObservableObject {
             self.capture = capture
             try await capture.start()
             state = .recording(since: Date())
+            Diagnostics.note("Video started: \(call != nil ? "added to a call" : "on its own"), "
+                + "\(quality), sound \(options.systemAudio ? "on" : "off"), mic \(options.microphone ? "on" : "off")")
             if capture.isFinished {
                 // Ended while starting (the window closed): its report came
                 // too early to be acted on.
@@ -190,6 +192,7 @@ final class ScreenRecorder: NSObject, ObservableObject {
         } catch {
             capture = nil
             call = nil
+            Diagnostics.report(.error, "video.start", "The video didn't start", error: error)
             state = .failed(Self.explain(error))
         }
     }
@@ -288,6 +291,7 @@ final class ScreenRecorder: NSObject, ObservableObject {
     private func endedByItself(_ error: Error?) async {
         guard let capture, isRecording else { return }
         state = .saving
+        Diagnostics.note("Video ended by itself" + (error.map { " (\(Diagnostics.describe($0).description))" } ?? ""))
         // After an error the file may exist without being a finished movie.
         if let error, !(await Self.isPlayable(capture.file)) {
             failed(error, file: capture.file)
@@ -306,6 +310,7 @@ final class ScreenRecorder: NSObject, ObservableObject {
 
     private func saved(_ file: URL, duration: TimeInterval, reveal: Bool = true) {
         let withCall = call != nil
+        Diagnostics.note("Video saved: \(Transcriber.clock(duration))")
         capture = nil
         call = nil
         state = .idle
@@ -341,6 +346,8 @@ final class ScreenRecorder: NSObject, ObservableObject {
         capture = nil
         call = nil
         let size = (try? FileManager.default.attributesOfItem(atPath: file.path)[.size] as? Int) ?? 0
+        Diagnostics.report(.error, "video", "The video couldn't be saved", error: error,
+                           context: ["fileBytes": String(size)])
         if size == 0 { try? FileManager.default.removeItem(at: file) }
         state = .failed(Self.explain(error))
     }
@@ -422,6 +429,7 @@ extension ScreenRecorder: SCContentSharingPickerObserver {
 
     nonisolated func contentSharingPickerStartDidFailWithError(_ error: Error) {
         let message = Self.explainPickerFailure(error)
+        Diagnostics.report(.error, "video.picker", "The screen picker didn't open", error: error)
         Task { @MainActor in
             guard self.state == .picking else { return }
             self.endPicking()

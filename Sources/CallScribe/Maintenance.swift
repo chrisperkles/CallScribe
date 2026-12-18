@@ -37,17 +37,31 @@ enum SessionNaming {
 ///   CallScribe --title <session folder> [--dry-run]
 ///   CallScribe --title-all [--dry-run]
 ///   CallScribe --compress <session folder>
+///   CallScribe --report-test [--dry-run]
 enum Maintenance {
 
     static var isRequested: Bool {
         let arguments = CommandLine.arguments
         return arguments.contains("--title") || arguments.contains("--title-all") || arguments.contains("--compress")
+            || arguments.contains("--report-test")
     }
 
     static func run() -> Never {
         let arguments = CommandLine.arguments
         let settings = Settings.load()
         let dryRun = arguments.contains("--dry-run")
+
+        if arguments.contains("--report-test") {
+            // What an error report from this Mac contains, and (without
+            // --dry-run) a test one sent, to check that reports arrive.
+            let (json, status) = Diagnostics.testReport(send: !dryRun)
+            print(json)
+            if let status {
+                print(status == 200 ? "Sent (HTTP 200)." : "Not sent (HTTP \(status)).")
+                exit(status == 200 ? 0 : 1)
+            }
+            exit(0)
+        }
 
         if let path = value(after: "--compress") {
             let directory = folder(path)

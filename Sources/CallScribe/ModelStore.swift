@@ -235,12 +235,22 @@ final class ModelStore: ObservableObject {
                         outcome = .success(destination)
                     } else {
                         outcome = .failure(DownloadFailure(message: "The download arrived damaged — please try again."))
+                        // A dropped connection is the person's network; a wrong
+                        // checksum may be ours (a moved file on Hugging Face).
+                        Diagnostics.report(.warning, "model.download", "The model download arrived damaged",
+                                           context: ["model": model.id])
                     }
                 } catch {
                     outcome = .failure(DownloadFailure(message: explain(error)))
+                    Diagnostics.report(.warning, "model.download", "The downloaded model couldn't be put in place",
+                                       error: error, context: ["model": model.id])
                 }
             } else {
                 outcome = .failure(DownloadFailure(message: "Download failed — check your internet connection."))
+                if let http = response as? HTTPURLResponse {
+                    Diagnostics.report(.warning, "model.download", "The model server answered \(http.statusCode)",
+                                       context: ["model": model.id])
+                }
             }
 
             Task { @MainActor in

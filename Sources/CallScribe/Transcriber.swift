@@ -38,6 +38,8 @@ struct Transcriber {
         var transcribedAny = false
         /// What the previous track turned out to be in, when the language is "auto".
         var heardLanguage: String?
+        Diagnostics.note("Transcribing \(tracks.count) track(s) with \(engine == .cohere ? "Cohere" : "Whisper") "
+            + "(\((modelPath as NSString).lastPathComponent)), languages \(settings.languages.isEmpty ? "any" : settings.languages.joined(separator: ","))")
 
         for track in tracks {
             let wav = directory.appendingPathComponent("\(track.label.lowercased())-16k.wav")
@@ -47,6 +49,7 @@ struct Transcriber {
             guard prepared.hasSpeech else {
                 // Silence makes whisper invent dialogue, so don't feed it any.
                 log.info("Skipping \(track.label): no speech (peak \(prepared.peak))")
+                Diagnostics.note("\(track.label): no speech (peak \(prepared.peak))")
                 try? FileManager.default.removeItem(at: wav)
                 continue
             }
@@ -58,8 +61,11 @@ struct Transcriber {
             }
 
             let prefix = directory.appendingPathComponent(track.label.lowercased())
+            let began = Date()
             try transcribe(wav: wav, outputPrefix: prefix, language: language)
             let trackCues = parseSRT(at: prefix.appendingPathExtension("srt"), speaker: track.label)
+            Diagnostics.note("\(track.label): \(trackCues.count) lines in \(Int(Date().timeIntervalSince(began))) s, "
+                + "language \(language)\(prepared.lifted ? ", quiet track lifted" : "")")
             cues.append(contentsOf: trackCues)
             transcribedAny = true
 
@@ -79,8 +85,15 @@ struct Transcriber {
             try? FileManager.default.removeItem(at: wav)
         }
 
+        let before = Dictionary(grouping: cues, by: \.speaker).mapValues(\.count)
         cues = suppressBleed(in: cues, analyses: analyses)
         cues.sort { $0.start < $1.start }
+        let after = Dictionary(grouping: cues, by: \.speaker).mapValues(\.count)
+        let dropped = before.keys.sorted().compactMap { speaker -> String? in
+            let count = before[speaker, default: 0] - after[speaker, default: 0]
+            return count > 0 ? "\(count) on \(speaker)" : nil
+        }
+        if !dropped.isEmpty { Diagnostics.note("Echo lines dropped: " + dropped.joined(separator: ", ")) }
 
         let transcript = directory.appendingPathComponent("transcript.txt")
         let body = transcribedAny ? render(cues: cues) : "(no speech detected in this recording)\n"
@@ -224,9 +237,12 @@ struct Transcriber {
                 if let (code, probability) = try detectLanguage(in: excerpt) {
                     votes[code, default: 0] += probability
                     log.info("\(label, privacy: .public) at \(Int(start)) s sounds like \(code, privacy: .public) (p = \(probability))")
+                    Diagnostics.note("\(label) at \(Int(start)) s sounds like \(code) (p = \(String(format: "%.3f", probability)))")
                 }
             } catch {
                 log.error("Language check on \(label, privacy: .public) failed: \(explain(error), privacy: .public)")
+                let details = Diagnostics.describe(error)
+                Diagnostics.note("Language check on \(label) failed: \(details.description) \((details.details ?? []).joined(separator: " | "))")
             }
         }
 

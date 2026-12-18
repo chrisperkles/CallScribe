@@ -31,7 +31,10 @@ enum VideoCompressor {
             let source = AVURLAsset(url: file)
             let duration = try await source.load(.duration).seconds
             guard duration > 0,
-                  let video = try await source.loadTracks(withMediaType: .video).first else { return false }
+                  let video = try await source.loadTracks(withMediaType: .video).first else {
+                Diagnostics.report(.warning, "video.shrink", "The video has no picture or no length")
+                return false
+            }
             let audio = try await source.loadTracks(withMediaType: .audio)
             let size = try await video.load(.naturalSize)
             let transform = try await video.load(.preferredTransform)
@@ -60,6 +63,8 @@ enum VideoCompressor {
             }
             guard ok else {
                 try? FileManager.default.removeItem(at: temporary)
+                Diagnostics.report(.warning, "video.shrink", "Making the video smaller didn't finish",
+                                   context: ["size": "\(width)x\(height)", "quality": "\(quality)"])
                 return false
             }
 
@@ -70,13 +75,18 @@ enum VideoCompressor {
             let originalSize = (try? FileManager.default.attributesOfItem(atPath: file.path)[.size] as? Int) ?? 0
             guard abs(copyDuration - duration) < 0.5, copySize > 0, copySize < originalSize else {
                 NSLog("CallScribe: video copy rejected (\(copyDuration) s vs \(duration) s, \(copySize) vs \(originalSize) bytes)")
+                Diagnostics.report(.warning, "video.shrink", "The smaller copy didn't check out; original kept",
+                                   context: ["copy": "\(Int(copyDuration)) s, \(copySize / 1_000_000) MB",
+                                             "original": "\(Int(duration)) s, \(originalSize / 1_000_000) MB"])
                 try? FileManager.default.removeItem(at: temporary)
                 return false
             }
             _ = try FileManager.default.replaceItemAt(file, withItemAt: temporary)
+            Diagnostics.note("Video made smaller: \(width)x\(height), \(originalSize / 1_000_000) → \(copySize / 1_000_000) MB")
             return true
         } catch {
             NSLog("CallScribe: video compression failed: \(error.localizedDescription)")
+            Diagnostics.report(.warning, "video.shrink", "Making the video smaller failed", error: error)
             try? FileManager.default.removeItem(at: temporary)
             return false
         }

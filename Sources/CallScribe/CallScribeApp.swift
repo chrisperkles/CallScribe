@@ -10,6 +10,7 @@ struct CallScribeApp: App {
         if SelfTest.isRequested { SelfTest.run() }
         if Retranscribe.isRequested { Retranscribe.run() }
         if Maintenance.isRequested { Maintenance.run() }
+        Diagnostics.start()
         let state = AppState()
         _state = StateObject(wrappedValue: state)
         _updater = StateObject(wrappedValue: Updater(state: state))
@@ -318,6 +319,9 @@ struct PanelView: View {
                 Divider()
                 Button("Any Language") { state.languages = [] }
             }
+            Divider()
+            Toggle("Send Anonymous Error Reports", isOn: $state.sendErrorReports)
+            Button("Show Log File") { Diagnostics.revealLog() }
             Divider()
             Button("Check for Updates…") { updater.checkNow() }
                 .disabled(!updater.canCheck)

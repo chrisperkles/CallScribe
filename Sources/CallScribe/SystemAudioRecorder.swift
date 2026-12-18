@@ -168,6 +168,7 @@ final class SystemAudioRecorder: @unchecked Sendable {
             throw RecorderError.badTapFormat
         }
         log.notice("System audio: tap reports \(asbd.mSampleRate) Hz, device runs at \(streamFormat.sampleRate) Hz, \(streamFormat.channelCount) ch")
+        Diagnostics.note("System audio: tap \(Int(asbd.mSampleRate)) Hz, device \(Int(streamFormat.sampleRate)) Hz, \(streamFormat.channelCount) ch")
 
         if let url {
             do {
@@ -234,12 +235,14 @@ final class SystemAudioRecorder: @unchecked Sendable {
     private func handleDeviceChange() {
         guard isRunning else { return }
         log.info("Default output device changed — rebuilding system capture")
+        Diagnostics.note("Output device changed; output now \(Diagnostics.audioDevices()["output"] ?? "?")")
         teardownCapture()
         do {
             try startCapture()
         } catch {
             writeFailure = writeFailure ?? error
             log.error("Could not resume system capture: \(error.localizedDescription, privacy: .public)")
+            Diagnostics.note("Could not resume system capture: \(Diagnostics.describe(error).description)")
         }
     }
 
@@ -270,6 +273,7 @@ final class SystemAudioRecorder: @unchecked Sendable {
         let previous = queue.sync { format?.sampleRate }
         guard streamFormat.sampleRate != previous else { return }
         log.notice("Output sample rate changed from \(previous ?? 0) to \(streamFormat.sampleRate) Hz")
+        Diagnostics.note("Output rate changed from \(Int(previous ?? 0)) to \(Int(streamFormat.sampleRate)) Hz")
         adopt(streamFormat)
     }
 
@@ -313,6 +317,7 @@ final class SystemAudioRecorder: @unchecked Sendable {
             layoutLogged = true
             let layout = all.map { "\($0.mNumberChannels)ch" }.joined(separator: " + ")
             log.notice("System audio: input buffers \(layout, privacy: .public), the tap is the last \(tapBuffers)")
+            Diagnostics.note("System audio: input buffers \(layout), the tap is the last \(tapBuffers)")
         }
         guard all.count >= tapBuffers else { return }
 
@@ -340,6 +345,7 @@ final class SystemAudioRecorder: @unchecked Sendable {
         } catch {
             writeFailure = error
             log.error("System audio write failed: \(error.localizedDescription, privacy: .public)")
+            Diagnostics.note("System audio write failed: \(Diagnostics.describe(error).description)")
         }
     }
 

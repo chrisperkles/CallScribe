@@ -223,6 +223,38 @@ use, whether permissions were granted, and the measured level of each track. Add
 Rebuilds `transcript.txt` from the audio already in a session folder (`.caf` or
 `.m4a`), for a recording whose transcription failed or that you repaired by hand.
 
+### Log and error reports
+
+CallScribe keeps a technical log at `~/Library/Logs/CallScribe/CallScribe.log`
+(⚙︎ › Show Log File): which devices were in use, what the recorders and the
+speech engine did, what failed.
+
+When something goes wrong — a recorder stopping mid-call, a failed
+transcription, a video that couldn't be saved, a crash — CallScribe sends an
+anonymous report to Skyline, which arrives there as an e-mail. It contains:
+
+- CallScribe's version, the macOS version, the Mac model (e.g. `Mac16,6`), memory
+- the step that failed, and the error's code and message
+- the default microphone and output: kind (built-in, USB, Bluetooth…), maker,
+  sample rate, channels — not their names
+- the speech model and the language setting
+- the last lines of the log above; for a crash, where in the code it happened
+
+Never audio, transcripts, titles, names of people, file or folder names, or the
+names of your Mac or your account: those are removed before anything is
+written to the log, and no ID is stored on your Mac. The same problem is sent
+at most once a day, ten reports a day at most.
+
+Switch it off under ⚙︎ › Send Anonymous Error Reports
+(`defaults write at.skyline.CallScribe sendErrorReports -bool false`). To see
+exactly what a report from your Mac would contain:
+
+```sh
+/Applications/CallScribe.app/Contents/MacOS/CallScribe --report-test --dry-run
+```
+
+Without `--dry-run` it sends that as a test report.
+
 ## How it works
 
 macOS 14.4 added Core Audio *process taps*, which let an app read system output

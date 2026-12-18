@@ -35,6 +35,11 @@ final class AppState: ObservableObject {
         didSet { UserDefaults.standard.set(nameRecordings, forKey: "nameRecordings") }
     }
 
+    /// Anonymous error reports to Skyline (see `Diagnostics`).
+    @Published var sendErrorReports = Diagnostics.isEnabled {
+        didSet { UserDefaults.standard.set(sendErrorReports, forKey: Diagnostics.enabledKey) }
+    }
+
     /// Languages the calls are in (see `Settings.languages`); empty = any.
     @Published var languages = Settings.load().languages {
         didSet {
@@ -176,6 +181,7 @@ final class AppState: ObservableObject {
             return
         }
         if let missing = settings.missingDependency(modelURL: modelURL) {
+            Diagnostics.report(.error, "record.start", "A part of the app is missing: " + missing)
             status = .failed(missing)
             return
         }
@@ -199,15 +205,21 @@ final class AppState: ObservableObject {
                 // In a call the far end still gets captured, so a dead mic is
                 // a degraded recording rather than a failed one.
                 NSLog("CallScribe: mic unavailable, system audio only: \(error)")
+                Diagnostics.report(.warning, "record.mic", "The microphone didn't start; recording the call without it",
+                                   error: error)
             }
 
             session = (directory, mode)
+            Diagnostics.note("Recording started (\(mode.rawValue)); devices: "
+                + Diagnostics.audioDevices().sorted { $0.key < $1.key }.map { "\($0.key) \($0.value)" }.joined(separator: "; "))
             modelJustInstalled = false
             status = .recording(mode: mode, since: Date())
         } catch {
             systemAudio.stop()
             mic.stop()
             try? FileManager.default.removeItem(at: directory)
+            Diagnostics.report(.error, "record.start", "The recording didn't start", error: error,
+                               context: ["mode": mode.rawValue])
             status = .failed(explain(error))
         }
     }
@@ -226,6 +238,9 @@ final class AppState: ObservableObject {
         let systemError = systemAudio.stop()
         let micError = mic.stop()
         self.session = nil
+        var lasted: TimeInterval = 0
+        if case .recording(_, let since) = status { lasted = Date().timeIntervalSince(since) }
+        Diagnostics.note("Recording stopped after \(Transcriber.clock(lasted))" + (video != nil ? ", with a video" : ""))
 
         // A recorder that failed mid-call (a headset dropping out, say) has
         // still written everything up to that point. Transcribe what exists
@@ -246,7 +261,15 @@ final class AppState: ObservableObject {
         tracks.append(.init(label: mode.micLabel, url: directory.appendingPathComponent("me.caf")))
         tracks = tracks.filter { Self.hasAudio(at: $0.url) }
 
+        if captureProblem != nil {
+            let which = systemError != nil && micError != nil ? "both" : systemError != nil ? "system audio" : "microphone"
+            Diagnostics.report(.error, "record.interrupted", "A recorder stopped during the recording (\(which))",
+                               error: systemError ?? micError, context: ["mode": mode.rawValue])
+        }
         guard !tracks.isEmpty else {
+            if captureProblem == nil, lasted > 10 {     // not a start-and-stop by mistake
+                Diagnostics.report(.error, "record.empty", "Nothing was recorded", context: ["mode": mode.rawValue])
+            }
             status = .failed(captureProblem ?? "Nothing was recorded.")
             return
         }
@@ -295,6 +318,7 @@ final class AppState: ObservableObject {
                     at: named.directory, qualities: videoQualities, fallback: videoQuality)
             } catch {
                 let message = explain(error)
+                Diagnostics.report(.error, "transcribe", "Transcription failed", error: error)
                 await MainActor.run {
                     self.status = .failed(message)
                     self.notify(title: "Transcription failed", body: message)

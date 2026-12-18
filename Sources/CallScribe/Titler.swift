@@ -229,6 +229,7 @@ private enum AppleIntelligence {
                     out.append("Part \(index + 1): \(notes)")
                 } catch {
                     log.notice("Skipped part \(index + 1) of \(parts.count): \(String(describing: error), privacy: .public)")
+                    Diagnostics.note("Title: skipped part \(index + 1) of \(parts.count) (\((error as NSError).domain) \((error as NSError).code))")
                 }
             }
             return out
@@ -259,6 +260,7 @@ private enum AppleIntelligence {
 
         guard let summary else {
             log.notice("No title: the model declined this recording")
+            Diagnostics.note("No title: the model declined this recording")
             return nil
         }
         let title = Titler.tidy(summary.title)

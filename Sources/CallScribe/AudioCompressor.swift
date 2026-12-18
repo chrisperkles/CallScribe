@@ -56,6 +56,7 @@ enum AudioCompressor {
             scratch = mono
             guard (try? Shell.run(afconvert, [caf.path, "-o", mono.path, "-f", "caff", "-d", "LEF32", "-c", "1"])) != nil else {
                 log.error("Could not mix \(caf.path, privacy: .public) to mono; keeping the original")
+                Diagnostics.report(.warning, "audio.compress", "Could not mix a \(channels)-channel track to mono")
                 return false
             }
             input = mono
@@ -82,6 +83,8 @@ enum AudioCompressor {
         else {
             try? fm.removeItem(at: output)
             log.error("Could not compress \(caf.path, privacy: .public); keeping the original")
+            Diagnostics.report(.warning, "audio.compress", "Could not compress a track",
+                               context: ["format": "\(Int(sampleRate)) Hz, \(channels) ch"])
             return false
         }
 
@@ -89,6 +92,8 @@ enum AudioCompressor {
             try fm.removeItem(at: caf)
         } catch {
             log.error("Compressed \(caf.lastPathComponent, privacy: .public) but could not remove it: \(error.localizedDescription, privacy: .public)")
+            Diagnostics.report(.warning, "audio.compress", "Compressed a track but could not remove the original",
+                               error: error)
             return false
         }
         log.info("Compressed \(caf.lastPathComponent, privacy: .public) (\(Int(duration)) s)")

@@ -80,6 +80,7 @@ final class MicRecorder: @unchecked Sendable {
             // a Bluetooth headset switching profile as the mic opens does exactly
             // that. A second engine sees the settled format.
             log.notice("Mic start failed, retrying on a fresh engine: \(error.localizedDescription, privacy: .public)")
+            Diagnostics.note("Mic start failed, retrying on a fresh engine: \(Diagnostics.describe(error).description)")
             try startFreshEngine()
         }
     }
@@ -128,6 +129,7 @@ final class MicRecorder: @unchecked Sendable {
             let last = Int(format.channelCount) - 1
             converter.channelMap = (0..<Int(file.processingFormat.channelCount)).map { min($0, last) as NSNumber }
             log.notice("Mic switched to \(format.channelCount) channels; recording channel 1")
+            Diagnostics.note("Mic switched to \(format.channelCount) channels at \(Int(format.sampleRate)) Hz; recording channel 1")
         }
 
         // The block holds the file itself rather than reading `self.file`, so
@@ -176,9 +178,11 @@ final class MicRecorder: @unchecked Sendable {
         do {
             try attachAndStart()
             log.info("Mic capture restarted after a configuration change")
+            Diagnostics.note("Mic restarted after a device change; input now \(Diagnostics.audioDevices()["input"] ?? "?")")
         } catch {
             writeFailure.withLock { $0 = $0 ?? error }
             log.error("Mic restart after configuration change failed: \(error.localizedDescription, privacy: .public)")
+            Diagnostics.note("Mic restart after a device change failed: \(Diagnostics.describe(error).description)")
         }
     }
 
@@ -193,6 +197,7 @@ final class MicRecorder: @unchecked Sendable {
         } catch {
             writeFailure.withLock { $0 = error }
             log.error("Mic write failed: \(error.localizedDescription, privacy: .public)")
+            Diagnostics.note("Mic write failed: \(Diagnostics.describe(error).description)")
         }
     }
 }
