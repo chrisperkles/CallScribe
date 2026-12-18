@@ -3,6 +3,15 @@
   <channel>
     <title>CallScribe</title>
     <item>
+      <title>1.4.0</title>
+      <pubDate>Fri, 18 Dec 2026 18:09:59 GMT</pubDate>
+      <sparkle:version>31</sparkle:version>
+      <sparkle:shortVersionString>1.4.0</sparkle:shortVersionString>
+      <sparkle:minimumSystemVersion>15.0</sparkle:minimumSystemVersion>
+      <description><![CDATA[<ul><li><b>Screen and window videos.</b> Record Screen or Record Window from the panel, with Mac sound and your microphone. During a call, “Add video to this call” saves it in the call’s folder. Videos are made smaller in the background afterwards.</li><li><b>Better transcripts with Cohere Transcribe 2.</b> A new speech model that runs on your Mac: whole sentences, fewer misheard words, nothing invented over silence. The panel offers the download (2.3 GB); switch under ⚙︎ › Speech Model.</li><li><b>Calls on speakers.</b> When the other side comes out of your speakers, its echo no longer fills your side of the transcript.</li><li><b>USB headsets and speakerphones.</b> The other side was recorded empty when the output device also had a microphone. Fixed.</li><li><b>Anonymous error reports.</b> When something fails, CallScribe lets us know: technical details only, never recordings, transcripts or names. Off under ⚙︎ › Send Anonymous Error Reports; the technical log is at ⚙︎ › Show Log File.</li></ul>]]></description>
+      <enclosure url="https://github.com/chrisperkles/CallScribe/releases/download/v1.4.0/CallScribe-1.4.0.dmg" sparkle:edSignature="1h4v7vIk0YgiuPWzW3n/kDbMU9zxyF4ZA85FS8eCpB1900y4RylJzrItbjzPFdDa77Lbs0mGllQHDVxd1CoZBA==" length="17314854" type="application/octet-stream"/>
+    </item>
+    <item>
       <title>1.3.1</title>
       <pubDate>Thu, 03 Dec 2026 12:25:46 GMT</pubDate>
       <sparkle:version>26</sparkle:version>
